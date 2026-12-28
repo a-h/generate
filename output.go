@@ -80,7 +80,7 @@ func Output(w io.Writer, g *Generator, pkg string) {
 
 			// Only apply omitempty if the field is not required.
 			omitempty := ",omitempty"
-			if f.Required {
+			if f.Required || f.JSONName == "-" {
 				omitempty = ""
 			}
 
@@ -99,81 +99,40 @@ func Output(w io.Writer, g *Generator, pkg string) {
 }
 
 func emitMarshalCode(w io.Writer, s Struct, imports map[string]bool) {
-	imports["bytes"] = true
-	fmt.Fprintf(w,
-		`
+	imports["encoding/json"] = true
+	fmt.Fprintf(w, `
 func (strct *%s) MarshalJSON() ([]byte, error) {
-	buf := bytes.NewBuffer(make([]byte, 0))
-	buf.WriteString("{")
 `, s.Name)
-
-	if len(s.Fields) > 0 {
-		fmt.Fprintf(w, "    comma := false\n")
-		// Marshal all the defined fields
-		for _, fieldKey := range getOrderedFieldNames(s.Fields) {
-			f := s.Fields[fieldKey]
-			if f.JSONName == "-" {
-				continue
-			}
-			if f.Required {
-				fmt.Fprintf(w, "    // \"%s\" field is required\n", f.Name)
-				// currently only objects are supported
-				if strings.HasPrefix(f.Type, "*") {
-					imports["errors"] = true
-					fmt.Fprintf(w, `    if strct.%s == nil {
+	for _, fieldKey := range getOrderedFieldNames(s.Fields) {
+		f := s.Fields[fieldKey]
+		if f.Required && strings.HasPrefix(f.Type, "*") {
+			imports["errors"] = true
+			fmt.Fprintf(w, `    if strct.%s == nil {
         return nil, errors.New("%s is a required field")
     }
 `, f.Name, f.JSONName)
-				} else {
-					fmt.Fprintf(w, "    // only required object types supported for marshal checking (for now)\n")
-				}
-			}
-
-			fmt.Fprintf(w,
-				`    // Marshal the "%[1]s" field
-    if comma { 
-        buf.WriteString(",") 
-    }
-    buf.WriteString("\"%[1]s\": ")
-	if tmp, err := json.Marshal(strct.%[2]s); err != nil {
-		return nil, err
- 	} else {
- 		buf.Write(tmp)
-	}
-	comma = true
-`, f.JSONName, f.Name)
 		}
 	}
-	if s.AdditionalType != "" {
-		if s.AdditionalType != "false" {
-			imports["fmt"] = true
 
-			if len(s.Fields) == 0 {
-				fmt.Fprintf(w, "    comma := false\n")
-			}
-
-			fmt.Fprintf(w, "    // Marshal any additional Properties\n")
-			// Marshal any additional Properties
-			fmt.Fprintf(w, `    for k, v := range strct.AdditionalProperties {
-		if comma {
-			buf.WriteString(",")
-		}
-        buf.WriteString(fmt.Sprintf("\"%%s\":", k))
-		if tmp, err := json.Marshal(v); err != nil {
-			return nil, err
-		} else {
-			buf.Write(tmp)
-		}
-        comma = true
-	}
+	// Let encoding/json apply the field tags without calling MarshalJSON recursively.
+	fmt.Fprintf(w, "    type plain %s\n", s.Name)
+	if s.AdditionalType == "" || s.AdditionalType == "false" {
+		fmt.Fprint(w, `    return json.Marshal((*plain)(strct))
+}
 `)
-		}
+		return
 	}
-
-	fmt.Fprintf(w, `
-	buf.WriteString("}")
-	rv := buf.Bytes()
-	return rv, nil
+	fmt.Fprint(w, `    fields, err := json.Marshal((*plain)(strct))
+    if err != nil || len(strct.AdditionalProperties) == 0 {
+        return fields, err
+    }
+    extra, err := json.Marshal(strct.AdditionalProperties)
+    if err != nil || len(fields) == 2 {
+        return extra, err
+    }
+    // Join the two non-empty objects at their adjacent braces.
+    fields[len(fields)-1] = ','
+    return append(fields, extra[1:]...), nil
 }
 `)
 }
