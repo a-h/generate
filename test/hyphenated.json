@@ -1,0 +1,8 @@
+{
+  "title": "Certificate",
+  "type": "object",
+  "properties": {
+    "key-url": { "type": "string" }
+  },
+  "required": ["key-url"]
+}
